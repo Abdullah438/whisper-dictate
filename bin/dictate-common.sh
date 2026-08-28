@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared settings loader. Sourced by dictate-toggle.
+# Shared settings loader. Sourced by dictate-toggle and rewrite-selection.
 #
 # A desktop global shortcut launches these scripts without your shell
 # environment, so `export DICTATE_LLM=0` in ~/.zshrc never reaches them.
@@ -10,6 +10,7 @@ DICTATE_CONFIG="${DICTATE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/whisper-dict
 
 DICTATE_SETTINGS=(
   WHISPER_MODEL WHISPER_MODEL_DIR WHISPER_LANG WHISPER_BIN WHISPER_PROMPT
+  WHISPER_PROMPT_DICTIONARY
   WHISPER_VAD WHISPER_VAD_MODEL WHISPER_TIMEOUT
   DICTATE_LLM DICTATE_LLM_MODEL DICTATE_LLM_HOST DICTATE_LLM_ALLOW_REMOTE
   DICTATE_CLIPBOARD DICTATE_CONTEXT DICTATE_CONTEXT_FILE DICTATE_DICTIONARY
@@ -59,7 +60,7 @@ dictate_export_settings() {
 dictate_load_config
 dictate_export_settings
 
-# Lock helper for dictate-toggle.
+# Lock helper shared by dictation and rewrite.
 #
 # mkdir is atomic and, unlike an flock fd, cannot be inherited by a child such
 # as pw-cat. The PID inside lets a later press tell "another run is working"

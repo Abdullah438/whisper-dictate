@@ -12,6 +12,7 @@ It is built for **PipeWire + Wayland**, with optional **NVIDIA CUDA** via `whisp
 2. Second click stops, runs `whisper-cli`, optionally copy-edits the text with Ollama, then types it with `ydotool`.
 3. Notifications stay low-urgency so Plasma does not steal focus from the app you were typing in.
 4. A system tray icon can show idle / recording / transcribing, and can cancel a recording. A shortcut can cancel it too.
+5. A separate shortcut rewrites whatever text you have highlighted with a local Mistral model, and pastes the replacement over it in one keystroke.
 
 A recording never runs forever: it stops on its own after `DICTATE_MAX_SECONDS`
 (10 minutes by default), and it can stop when you simply stop talking — see
@@ -62,8 +63,8 @@ In order, none of which depends on this repo being the same checkout:
 1. Install the packages for your distro (below).
 2. Download a Whisper model, and the VAD model.
 3. `git clone` this repo and run `./install.sh`.
-4. Assign shortcuts to the **Whisper Dictation** and **Dictate Cancel**
-   entries the installer registers.
+4. Assign shortcuts to the **Whisper Dictation**, **Dictate Cancel**, and
+   **Rewrite Selection** entries the installer registers.
 5. `systemctl --user enable --now ydotool.service`, and add yourself to the
    group that owns `/dev/uinput`.
 
@@ -134,12 +135,14 @@ This project does not install keyboard shortcuts. Point your desktop at the scri
 ```bash
 ~/.local/bin/dictate-toggle             # first press records, second press transcribes
 ~/.local/bin/dictate-toggle --cancel    # throw away the current recording, nothing typed
+~/.local/bin/rewrite-selection          # rewrite the highlighted text in place
 ~/.local/bin/dictate-tray               # tray icon; click to toggle if it is already running
 ```
 
-**KDE Plasma:** `install.sh` already registers **Whisper Dictation** and **Dictate
-Cancel** as command shortcuts — they just have no key yet. Go to Settings →
-Keyboard → Shortcuts, search for those two names, and assign a chord to each.
+**KDE Plasma:** `install.sh` already registers **Whisper Dictation**, **Dictate
+Cancel**, and **Rewrite Selection** as command shortcuts — they just have no
+key yet. Go to Settings → Keyboard → Shortcuts, search for those names, and
+assign a chord to each.
 
 Do **not** use *Add New → Command or URL* to point at the same script. That
 creates a second entry with the same `Exec`, and you end up with two rows per
@@ -148,11 +151,18 @@ them can hold the binding, and it is usually not the one you are looking at.
 If you already did this, delete the extra `net.local.*.desktop` files from
 `~/.local/share/applications` and assign the key to the installed row.
 
+A shortcut newly added by `install.sh` (rather than one that already existed
+from a previous install) does not always fire until you log out and back in —
+KDE's `kglobalaccel` only scans for new command-shortcut `.desktop` entries at
+its own startup. If a fresh binding is silently doing nothing, that is the
+first thing to check.
+
 Avoid a chord whose key needs Shift to type, such as `Ctrl+?` (Shift+/).
 Plasma stores it without the Shift modifier and it can silently never fire on
-Wayland. `Meta+Ctrl+/` for dictation and `Meta+Ctrl+\` for cancel work well and
-collide with nothing. Remember that a global shortcut is swallowed before the
-focused app sees it, so `Ctrl+/` would cost you toggle-comment in every editor.
+Wayland. `Meta+Ctrl+/` for dictation, `Meta+Ctrl+\` for cancel, and
+`Meta+Ctrl+]` for rewrite work well and collide with nothing. Remember that a
+global shortcut is swallowed before the focused app sees it, so `Ctrl+/` would
+cost you toggle-comment in every editor.
 
 **GNOME:** Settings → Keyboard → Keyboard Shortcuts → Custom Shortcuts.
 
@@ -217,9 +227,13 @@ Catchy OS, CatchyOS = CachyOS
 The left side is matched whole-word and case-insensitively, and may be several
 words; longer entries are applied first. List more than one spoken form for
 the same replacement by separating them with commas, as in the `CachyOS`
-example above, rather than repeating the line. This pass runs last, after the
-LLM, so it always wins. Unlike `WHISPER_PROMPT`, it cannot push Whisper into
-inventing those words when you did not say them.
+example above, rather than repeating the line. Matching entries are shown to
+the LLM as spellings it must not reword. This pass also runs last, after the
+LLM, so it still wins. The same replacement spellings are passed to whisper.cpp
+as `--prompt` vocabulary (not the spoken forms, and not previous dictations),
+so Whisper is more likely to emit `CachyOS` when you say Catchy OS. If it
+starts inventing those names when you did not say them, set
+`WHISPER_PROMPT_DICTIONARY=0`.
 
 ### Line breaks
 
@@ -230,6 +244,35 @@ type the rest into the next message. Shift+Enter is the line break those apps
 expect, and a plain text area or editor treats it the same as Enter. Set
 `DICTATE_NEWLINE=enter` if you only ever type into editors, or
 `DICTATE_NEWLINE=space` to collapse the transcript onto one line.
+
+### Rewrite selection
+
+Highlight some text you already wrote — anywhere, not just something you
+dictated — and run `rewrite-selection` (or its shortcut). It reads the
+selection, rewrites it into clear, meaningful English with the local Mistral
+model (grammar, wording, structure — it may rephrase, but it will not add
+facts, change who is speaking, or drop a point you made), and replaces the
+highlighted text with the result.
+
+The replacement is always **pasted**, never typed out character by character:
+it goes on the clipboard and primary selection, then a single `Shift+Insert`
+puts it in place. There is nothing to configure here — `DICTATE_INSERT` and
+`DICTATE_PASTE_KEY` only affect `dictate-toggle`'s dictation output. A rewrite
+is replacing text you can already see, so retyping it visibly would just be
+slower with no benefit. Pasting also means line breaks are left exactly as
+the model wrote them: a pasted newline never risks the Enter-sends-message
+problem that `dictate-toggle` guards against when it types, because pasting
+never sends a keystroke for each character.
+
+On Wayland, highlighting text already fills the primary selection, so the
+normal path needs no synthetic `Ctrl+C` and never touches your clipboard on
+the read side. If nothing is selected there (an app that does not export a
+primary selection), it falls back to a synthetic `Ctrl+C`. Set
+`DICTATE_PRIMARY=0` to always use the `Ctrl+C` fallback.
+
+```bash
+~/.local/bin/rewrite-selection --help
+```
 
 ### ydotool on Wayland
 
@@ -243,12 +286,18 @@ You also need write access to `/dev/uinput` (often the `input` group, or the ude
 
 ### Optional: Ollama polish
 
-Whisper output is usable on its own. Ollama only fixes punctuation, capitalization, and obvious ASR mistakes. It is instructed **not to answer questions** — a dictated question stays a question.
+Whisper output is usable on its own. Ollama rewrites the transcript into
+clear English: grammar, punctuation, capitalization, obvious ASR mistakes,
+wording, and repeated words or sentences. Meaning stays the same, and
+dictionary spellings are left alone. It is instructed **not to answer
+questions** — a dictated question stays a question.
 
-If the model returns something shorter than what you said, the polish is thrown
-away and the raw Whisper transcript is used instead. That covers the two ways a
-long dictation used to lose its ending: the reply running out of tokens
-mid-sentence, and the model quietly summarising instead of copy-editing. You get
+If the model returns something much shorter than the *non-repeated* part of
+what you said, the polish is thrown away and the raw Whisper transcript is
+used instead. That covers the two ways a long dictation used to lose its
+ending: the reply running out of tokens mid-sentence, and the model quietly
+summarising instead of editing. Repeated words and sentences are supposed
+to be collapsed, so those do not count as missing content. You get
 unpolished but complete text rather than polished text with the last third
 missing.
 
@@ -282,6 +331,7 @@ sudo systemctl restart ollama
 - **Speak.**
 - **Click again** (or the same shortcut): transcribe, polish (if enabled), type into the focused field.
 - **Your cancel shortcut** (or **Cancel and discard** in the tray): throw away the current recording without transcribing or typing it.
+- **Highlight text, then your rewrite shortcut**: copy-edit the selection and paste the replacement over it.
 
 Set `DICTATE_LLM=0` in the config file if you want raw Whisper text with no local LLM.
 
@@ -296,7 +346,8 @@ a single run.
 | `WHISPER_MODEL_DIR` | `~/.local/share/whisper.cpp/models` | Search directory |
 | `WHISPER_LANG` | `en` | Language, or `auto` |
 | `WHISPER_BIN` | `whisper-cli` | Binary name |
-| `WHISPER_PROMPT` | (empty) | Initial prompt; do not put brand names here |
+| `WHISPER_PROMPT` | (empty) | Extra whisper.cpp `--prompt` text; dictionary spellings are added on their own |
+| `WHISPER_PROMPT_DICTIONARY` | `1` | `0` stops passing dictionary spellings to Whisper |
 | `WHISPER_VAD` | `auto` | Use the VAD model when present; `0` disables |
 | `WHISPER_VAD_MODEL` | `$WHISPER_MODEL_DIR/ggml-silero-v5.1.2.bin` | Silero VAD weights |
 | `WHISPER_TIMEOUT` | `120` | Seconds before transcription is abandoned |
@@ -307,6 +358,7 @@ a single run.
 | `DICTATE_CLIPBOARD` | `1` | `0` skips Klipper / `wl-copy` |
 | `DICTATE_CONTEXT` | `1` | `0` stops polish from seeing recent dictations |
 | `DICTATE_DICTIONARY` | `~/.config/whisper-dictate/dictionary` | Spoken-word replacements |
+| `DICTATE_PRIMARY` | `1` | `0` makes `rewrite-selection` use `Ctrl+C` instead of the primary selection |
 | `DICTATE_MAX_SECONDS` | `600` | Stop recording after this long; `0` disables |
 | `DICTATE_SILENCE_SECONDS` | `0` | Stop after this much silence; `0` disables |
 | `DICTATE_SILENCE_LEVEL` | `0` | Fixed silence RMS; `0` calibrates to your mic and voice |
@@ -367,6 +419,7 @@ some apps drop or reorder characters that arrive with no delay between them.
 This is local dictation, not a cloud service. It still has real privileges:
 
 - **Keystroke injection.** `ydotool` types into the focused window. Confirm focus before the second press.
+- **Rewrite sends the selection to the LLM.** Highlighted text is sent to local Ollama, then pasted back over it.
 - **Microphone.** Recording runs until you press the shortcut again.
 - **Clipboard history.** Disable with `DICTATE_CLIPBOARD=0` if you do not want transcripts in Klipper.
 - **No root.** The installer and the hotkey refuse to run as root.
@@ -383,11 +436,14 @@ bin/dictate-watch               # time cap and silence auto-stop for a recording
 bin/dictate-tray                # system tray (click to toggle)
 bin/dictate-polish.py           # copy-edit + dictionary fixes (stdin only)
 bin/dictate-llm-keepalive       # ping Ollama so the model stays resident
+bin/rewrite-selection           # rewrite the highlighted text, paste it back
+bin/rewrite-text.py             # the copy-edit call rewrite-selection makes (stdin only)
 contrib/config.example          # seeds ~/.config/whisper-dictate/config
 contrib/dictionary.example      # seeds ~/.config/whisper-dictate/dictionary
 contrib/local.dictate-toggle.desktop
 contrib/local.dictate-tray.desktop
 contrib/local.dictate-cancel.desktop
+contrib/local.rewrite-selection.desktop
 contrib/systemd/                # user units + ydotool socket drop-in
 contrib/ollama/                 # optional system pin for mistral:7b
 tests/                          # pytest suite (guardrails, dictionary, locking)
@@ -402,8 +458,8 @@ SECURITY.md
 ```bash
 pip install pytest
 pytest tests -q
-shellcheck bin/dictate-toggle bin/dictate-common.sh bin/dictate-llm-keepalive \
-  install.sh uninstall.sh
+shellcheck bin/dictate-toggle bin/dictate-common.sh bin/rewrite-selection \
+  bin/dictate-llm-keepalive install.sh uninstall.sh
 ```
 
 The tests cover the parts that fail silently: the polish guardrails that stop

@@ -1,6 +1,6 @@
 # ~/.config/whisper-dictate/config
 #
-# Sourced by dictate-toggle. A desktop global shortcut
+# Sourced by dictate-toggle and rewrite-selection. A desktop global shortcut
 # starts those scripts without your shell environment, so this file — not
 # ~/.bashrc or ~/.zshrc — is where settings belong. An environment variable of
 # the same name still wins over anything here.
@@ -15,6 +15,12 @@
 # Voice activity detection. "auto" uses the Silero model when it is present,
 # which removes most "Thank you." hallucinations on near-silent recordings.
 #WHISPER_VAD=auto
+
+# Extra context for whisper.cpp --prompt. Dictionary spellings are already
+# passed as vocabulary. Putting unused brand names here can make Whisper
+# invent them when you did not say them.
+#WHISPER_PROMPT=
+#WHISPER_PROMPT_DICTIONARY=1
 
 # Local LLM cleanup
 #DICTATE_LLM=1

@@ -128,3 +128,16 @@ def test_the_process_locale_is_left_alone(run_dir):
         {**run_dir, "WHISPER_LANG": "en"},
     )
     assert out.stdout.strip() == "en_US.UTF-8"
+
+
+def test_whisper_initial_prompt_uses_dictionary_spellings(run_dir, tmp_path):
+    dictionary = tmp_path / "dictionary"
+    dictionary.write_text("Catchy OS = CachyOS\nwhy do tool = ydotool\n", encoding="utf-8")
+    out = bash(
+        f'source "{TOGGLE}"; whisper_initial_prompt',
+        {**run_dir, "DICTATE_DICTIONARY": str(dictionary), "WHISPER_PROMPT": ""},
+    )
+    assert "CachyOS" in out.stdout, out.stderr
+    assert "ydotool" in out.stdout
+    assert "Catchy OS" not in out.stdout
+    assert "why do tool" not in out.stdout

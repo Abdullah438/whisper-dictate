@@ -65,3 +65,73 @@ def test_fix_nouns_applies_builtins_then_the_dictionary(polish_mod, tmp_path, mo
     monkeypatch.setenv("DICTATE_DICTIONARY", write(tmp_path, "why do tool = ydotool\n"))
     out = polish_mod.fix_nouns("u lama types with why do tool")
     assert out == "Ollama types with ydotool"
+
+
+def test_matching_dictionary_finds_spoken_forms_and_spellings(polish_mod):
+    entries = [("Catchy OS", "CachyOS"), ("why do tool", "ydotool")]
+    assert polish_mod.matching_dictionary("I installed Catchy OS", entries) == [
+        ("Catchy OS", "CachyOS")
+    ]
+    assert polish_mod.matching_dictionary("I installed CachyOS", entries) == [
+        ("Catchy OS", "CachyOS")
+    ]
+    assert polish_mod.matching_dictionary("nothing here", entries) == []
+
+
+def test_keep_spellings_are_unique(polish_mod):
+    matches = [("Catchy OS", "CachyOS"), ("CatchyOS", "CachyOS"), ("why do tool", "ydotool")]
+    assert polish_mod.keep_spellings(matches) == ["CachyOS", "ydotool"]
+
+
+def test_lost_dictionary_term_ignores_a_surviving_spoken_form(polish_mod):
+    matches = [("Catchy OS", "CachyOS")]
+    assert not polish_mod.lost_dictionary_term("I installed Catchy OS yesterday.", matches)
+    assert not polish_mod.lost_dictionary_term("I installed CachyOS yesterday.", matches)
+    assert polish_mod.lost_dictionary_term("I installed a Linux distro yesterday.", matches)
+
+
+def test_whisper_prompt_lists_spellings_not_spoken_forms(polish_mod, monkeypatch):
+    monkeypatch.delenv("WHISPER_PROMPT_DICTIONARY", raising=False)
+    entries = [
+        ("Catchy OS", "CachyOS"),
+        ("CatchyOS", "CachyOS"),
+        ("why do tool", "ydotool"),
+    ]
+    prompt = polish_mod.build_whisper_prompt(user_prompt="", entries=entries)
+    assert "CachyOS" in prompt
+    assert "ydotool" in prompt
+    assert prompt.count("CachyOS") == 1
+    assert "Catchy OS" not in prompt
+    assert "why do tool" not in prompt
+
+
+def test_whisper_prompt_keeps_user_text_in_front(polish_mod, monkeypatch):
+    monkeypatch.delenv("WHISPER_PROMPT_DICTIONARY", raising=False)
+    prompt = polish_mod.build_whisper_prompt(
+        user_prompt="technical dictation",
+        entries=[("Catchy OS", "CachyOS")],
+    )
+    assert prompt.startswith("technical dictation")
+    assert "CachyOS" in prompt
+
+
+def test_whisper_prompt_can_skip_the_dictionary(polish_mod, monkeypatch):
+    monkeypatch.setenv("WHISPER_PROMPT_DICTIONARY", "0")
+    prompt = polish_mod.build_whisper_prompt(
+        user_prompt="hello",
+        entries=[("Catchy OS", "CachyOS")],
+    )
+    assert prompt == "hello"
+
+
+def test_whisper_prompt_is_empty_without_vocab_or_user(polish_mod, monkeypatch):
+    monkeypatch.setenv("WHISPER_PROMPT_DICTIONARY", "0")
+    assert polish_mod.build_whisper_prompt(user_prompt="", entries=[]) == ""
+
+
+def test_whisper_prompt_fits_the_token_budget(polish_mod, monkeypatch):
+    monkeypatch.delenv("WHISPER_PROMPT_DICTIONARY", raising=False)
+    entries = [(f"spoken{i}", f"ReplacementName{i:04d}Longish") for i in range(200)]
+    prompt = polish_mod.build_whisper_prompt(user_prompt="", entries=entries)
+    assert len(prompt) <= polish_mod.WHISPER_PROMPT_MAX_CHARS
+    assert "ReplacementName0000" in prompt

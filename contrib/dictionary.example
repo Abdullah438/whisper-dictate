@@ -6,8 +6,10 @@
 #
 # The left side is matched whole-word and case-insensitively, may be several
 # words, and may list multiple spoken forms separated by commas when they all
-# mean the same replacement. Longer entries are applied first. Applied after
-# LLM cleanup, so it always wins.
+# mean the same replacement. Longer entries are applied first. Matching entries
+# are shown to the LLM as spellings it must keep, and this pass still runs
+# after LLM cleanup. Replacement spellings are also passed to whisper.cpp as
+# --prompt vocabulary.
 
 #kubernetes = Kubernetes
 #pipe wire = PipeWire
