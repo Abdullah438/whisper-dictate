@@ -33,6 +33,11 @@ def watch_mod():
     return _load("dictate_watch", "dictate-watch")
 
 
+@pytest.fixture(scope="session")
+def rewrite_mod():
+    return _load("rewrite_text", "rewrite-text.py")
+
+
 @pytest.fixture
 def isolated_env(tmp_path, monkeypatch):
     """No stray dictionary or recent.json from the developer's own machine."""

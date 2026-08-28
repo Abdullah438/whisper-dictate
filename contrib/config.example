@@ -1,6 +1,6 @@
 # ~/.config/whisper-dictate/config
 #
-# Sourced by dictate-toggle. A desktop global shortcut
+# Sourced by dictate-toggle and rewrite-selection. A desktop global shortcut
 # starts those scripts without your shell environment, so this file — not
 # ~/.bashrc or ~/.zshrc — is where settings belong. An environment variable of
 # the same name still wins over anything here.
