@@ -55,6 +55,78 @@ def test_accepts_a_clean_copy_edit(polish_mod, fake_ollama):
     assert polish_mod.polish(RAW) == "So I was thinking we should ship the parser fix tomorrow."
 
 
+def test_accepts_a_meaning_preserving_reword(polish_mod, fake_ollama):
+    raw = "i dont think that this is something that we should be doing right now"
+    fake_ollama("I don't think we should do this right now.")
+    assert polish_mod.polish(raw) == "I don't think we should do this right now."
+
+
+def test_prompt_allows_rewording_while_keeping_meaning(polish_mod, fake_ollama):
+    opener = fake_ollama("Fine.")
+    polish_mod.polish("this is a line with several words in it")
+    system = opener.payload["messages"][0]["content"].lower()
+    assert "do not paraphrase" not in system
+    assert "do not replace a spoken word" not in system
+    assert "rephrase" in system
+    assert "repeat" in system
+    assert "meaning" in system
+
+
+def test_dictionary_spellings_are_shown_to_the_model(
+    polish_mod, fake_ollama, isolated_env
+):
+    (isolated_env / "dictionary").write_text("Catchy OS = CachyOS\n", encoding="utf-8")
+    opener = fake_ollama("I installed CachyOS yesterday after the update.")
+    polish_mod.polish("i installed catchy os yesterday after the update")
+    system = opener.payload["messages"][0]["content"].lower()
+    user = opener.payload["messages"][-1]["content"]
+    assert "dictionary" in system
+    assert "CachyOS" in user
+    transcript = user.split("---- TRANSCRIPT ----", 1)[1]
+    assert "CachyOS" in transcript
+    assert "catchy os" not in transcript.lower()
+
+
+def test_dictionary_is_not_mentioned_when_nothing_matches(
+    polish_mod, fake_ollama, isolated_env
+):
+    (isolated_env / "dictionary").write_text("Catchy OS = CachyOS\n", encoding="utf-8")
+    opener = fake_ollama("Fine.")
+    polish_mod.polish("this is a line with several words in it")
+    system = opener.payload["messages"][0]["content"].lower()
+    user = opener.payload["messages"][-1]["content"]
+    assert "dictionary" not in system
+    assert "---- DICTIONARY ----" not in user
+
+
+def test_a_rewrite_that_drops_a_dictionary_term_is_refused(
+    polish_mod, fake_ollama, isolated_env
+):
+    (isolated_env / "dictionary").write_text("Catchy OS = CachyOS\n", encoding="utf-8")
+    raw = "i installed catchy os yesterday after the update"
+    fake_ollama("I installed a Linux distro yesterday after the update.")
+    assert polish_mod.polish(raw) == raw
+
+
+def test_a_rewrite_that_keeps_the_dictionary_spelling_is_accepted(
+    polish_mod, fake_ollama, isolated_env
+):
+    (isolated_env / "dictionary").write_text("Catchy OS = CachyOS\n", encoding="utf-8")
+    raw = "i installed catchy os yesterday after the update"
+    fake_ollama("I installed CachyOS yesterday after the update.")
+    assert polish_mod.polish(raw) == "I installed CachyOS yesterday after the update."
+
+
+def test_a_surviving_spoken_form_is_still_rewritten(
+    polish_mod, fake_ollama, isolated_env
+):
+    """The model left Catchy OS alone; the last pass must still apply."""
+    (isolated_env / "dictionary").write_text("Catchy OS = CachyOS\n", encoding="utf-8")
+    raw = "i installed catchy os yesterday after the update"
+    fake_ollama("I installed Catchy OS yesterday after the update.")
+    assert polish_mod.polish(raw) == "I installed CachyOS yesterday after the update."
+
+
 def test_rejects_an_answer_to_the_dictation(polish_mod, fake_ollama):
     # The classic failure: the model treats the transcript as a question.
     fake_ollama("Sure! Shipping tomorrow sounds reasonable as long as CI is green.")
@@ -74,6 +146,12 @@ def test_rejects_pronoun_drift(polish_mod, fake_ollama):
     raw = "i think i can finish it today and i will tell you when i do"
     fake_ollama("The work should be finished today and an update will follow.")
     assert polish_mod.polish(raw) == raw
+
+
+def test_collapsing_a_stuttered_pronoun_is_allowed(polish_mod, fake_ollama):
+    raw = "i i i think we should ship the parser fix tomorrow"
+    fake_ollama("I think we should ship the parser fix tomorrow.")
+    assert polish_mod.polish(raw) == "I think we should ship the parser fix tomorrow."
 
 
 def test_rejects_a_spliced_in_recent_line(polish_mod, fake_ollama, isolated_env, monkeypatch):
@@ -205,6 +283,33 @@ def test_short_dictations_are_exempt_from_the_floor(polish_mod, fake_ollama):
     raw = "um so i think we should go now"
     fake_ollama("So I think we should go now.")
     assert polish_mod.polish(raw) == "So I think we should go now."
+
+
+def test_squeeze_repeats_drops_stutters_and_echoed_phrases(polish_mod):
+    assert polish_mod.squeeze_repeats(["i", "i", "i", "think"]) == ["i", "think"]
+    assert polish_mod.squeeze_repeats(
+        "i want to go i want to go to the store".split()
+    ) == "i want to go to the store".split()
+    assert polish_mod.squeeze_repeats(
+        "the parser step reads the staging record".split()
+    ) == "the parser step reads the staging record".split()
+
+
+def test_collapsing_repeated_sentences_is_allowed(polish_mod, fake_ollama):
+    """Echoing a sentence is not extra content the length floor should keep."""
+    sentence = "we should ship the parser fix tomorrow"
+    raw = " ".join([sentence] * 6)
+    fake_ollama("We should ship the parser fix tomorrow.")
+    assert polish_mod.polish(raw) == "We should ship the parser fix tomorrow."
+
+
+def test_collapsing_repeats_still_keeps_the_dictionary_spelling(
+    polish_mod, fake_ollama, isolated_env
+):
+    (isolated_env / "dictionary").write_text("Catchy OS = CachyOS\n", encoding="utf-8")
+    raw = "install catchy os install catchy os after the update after the update"
+    fake_ollama("Install CachyOS after the update.")
+    assert polish_mod.polish(raw) == "Install CachyOS after the update."
 
 
 def test_the_token_budget_covers_a_long_dictation(polish_mod, fake_ollama):

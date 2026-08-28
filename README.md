@@ -217,9 +217,13 @@ Catchy OS, CatchyOS = CachyOS
 The left side is matched whole-word and case-insensitively, and may be several
 words; longer entries are applied first. List more than one spoken form for
 the same replacement by separating them with commas, as in the `CachyOS`
-example above, rather than repeating the line. This pass runs last, after the
-LLM, so it always wins. Unlike `WHISPER_PROMPT`, it cannot push Whisper into
-inventing those words when you did not say them.
+example above, rather than repeating the line. Matching entries are shown to
+the LLM as spellings it must not reword. This pass also runs last, after the
+LLM, so it still wins. The same replacement spellings are passed to whisper.cpp
+as `--prompt` vocabulary (not the spoken forms, and not previous dictations),
+so Whisper is more likely to emit `CachyOS` when you say Catchy OS. If it
+starts inventing those names when you did not say them, set
+`WHISPER_PROMPT_DICTIONARY=0`.
 
 ### Line breaks
 
@@ -243,12 +247,18 @@ You also need write access to `/dev/uinput` (often the `input` group, or the ude
 
 ### Optional: Ollama polish
 
-Whisper output is usable on its own. Ollama only fixes punctuation, capitalization, and obvious ASR mistakes. It is instructed **not to answer questions** — a dictated question stays a question.
+Whisper output is usable on its own. Ollama rewrites the transcript into
+clear English: grammar, punctuation, capitalization, obvious ASR mistakes,
+wording, and repeated words or sentences. Meaning stays the same, and
+dictionary spellings are left alone. It is instructed **not to answer
+questions** — a dictated question stays a question.
 
-If the model returns something shorter than what you said, the polish is thrown
-away and the raw Whisper transcript is used instead. That covers the two ways a
-long dictation used to lose its ending: the reply running out of tokens
-mid-sentence, and the model quietly summarising instead of copy-editing. You get
+If the model returns something much shorter than the *non-repeated* part of
+what you said, the polish is thrown away and the raw Whisper transcript is
+used instead. That covers the two ways a long dictation used to lose its
+ending: the reply running out of tokens mid-sentence, and the model quietly
+summarising instead of editing. Repeated words and sentences are supposed
+to be collapsed, so those do not count as missing content. You get
 unpolished but complete text rather than polished text with the last third
 missing.
 
@@ -296,7 +306,8 @@ a single run.
 | `WHISPER_MODEL_DIR` | `~/.local/share/whisper.cpp/models` | Search directory |
 | `WHISPER_LANG` | `en` | Language, or `auto` |
 | `WHISPER_BIN` | `whisper-cli` | Binary name |
-| `WHISPER_PROMPT` | (empty) | Initial prompt; do not put brand names here |
+| `WHISPER_PROMPT` | (empty) | Extra whisper.cpp `--prompt` text; dictionary spellings are added on their own |
+| `WHISPER_PROMPT_DICTIONARY` | `1` | `0` stops passing dictionary spellings to Whisper |
 | `WHISPER_VAD` | `auto` | Use the VAD model when present; `0` disables |
 | `WHISPER_VAD_MODEL` | `$WHISPER_MODEL_DIR/ggml-silero-v5.1.2.bin` | Silero VAD weights |
 | `WHISPER_TIMEOUT` | `120` | Seconds before transcription is abandoned |

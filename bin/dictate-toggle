@@ -164,6 +164,18 @@ fix_proper_nouns() {
   printf '%s' "$1" | python3 "$POLISH_BIN" --nouns
 }
 
+whisper_initial_prompt() {
+  # whisper.cpp --prompt is prior-transcript context, not an instruction.
+  # Dictionary spellings go in so Whisper is more likely to emit CachyOS
+  # when you say Catchy OS. Spoken forms and recent dictations do not:
+  # those make it invent or repeat words you did not just say.
+  if [[ -f "$POLISH_BIN" ]] && command -v python3 >/dev/null 2>&1; then
+    python3 "$POLISH_BIN" --whisper-prompt 2>/dev/null || true
+    return
+  fi
+  printf '%s' "${WHISPER_PROMPT:-}"
+}
+
 polish_text() {
   local raw="$1"
   if [[ "$LLM_ENABLED" == "0" ]] || ! command -v python3 >/dev/null 2>&1; then
@@ -231,8 +243,13 @@ transcribe() {
   local model="$1"
   local -a args=(-m "$model" -f "$WAV" -nt -np -sns -otxt -of "$OUT_PREFIX")
 
-  if [[ -n "$WHISPER_PROMPT" ]]; then
-    args+=(--prompt "$WHISPER_PROMPT")
+  local prompt=""
+  prompt="$(whisper_initial_prompt)"
+  if [[ -n "$prompt" ]]; then
+    # --carry-initial-prompt keeps the vocabulary hint on every decode
+    # window. Without it, a long dictation only sees the prompt in the first
+    # ~30 seconds.
+    args+=(--prompt "$prompt" --carry-initial-prompt)
   fi
   if [[ "$WHISPER_LANGUAGE" != "auto" ]]; then
     args+=(-l "$WHISPER_LANGUAGE")
@@ -324,7 +341,8 @@ Environment:
   WHISPER_MODEL_DIR   Model directory (default: ~/.local/share/whisper.cpp/models)
   WHISPER_LANG        Language code, or "auto" (default: en)
   WHISPER_BIN         whisper.cpp CLI (default: whisper-cli)
-  WHISPER_PROMPT      Initial prompt for Whisper (default: empty; do not put brand names here)
+  WHISPER_PROMPT      Extra initial prompt for Whisper (dictionary spellings are added automatically)
+  WHISPER_PROMPT_DICTIONARY  1 to pass dictionary spellings to Whisper (default), 0 to skip
   WHISPER_VAD         auto (use the VAD model if present), 1, or 0
   WHISPER_VAD_MODEL   Silero VAD model (default: $WHISPER_MODEL_DIR/ggml-silero-v5.1.2.bin)
   WHISPER_TIMEOUT     Seconds before transcription is abandoned (default: 120)

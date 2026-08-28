@@ -16,6 +16,12 @@
 # which removes most "Thank you." hallucinations on near-silent recordings.
 #WHISPER_VAD=auto
 
+# Extra context for whisper.cpp --prompt. Dictionary spellings are already
+# passed as vocabulary. Putting unused brand names here can make Whisper
+# invent them when you did not say them.
+#WHISPER_PROMPT=
+#WHISPER_PROMPT_DICTIONARY=1
+
 # Local LLM cleanup
 #DICTATE_LLM=1
 #DICTATE_LLM_MODEL=mistral:7b

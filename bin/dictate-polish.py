@@ -22,9 +22,9 @@ LLM_NUM_CTX = 8192
 # off mid-sentence at about four minutes, and nothing downstream noticed.
 LLM_NUM_PREDICT = 4096
 
-# Below this share of the spoken words, the reply is treated as damaged rather
-# than tightened. Copy-editing drops filler and stutters, which legitimately
-# costs some length, but not half of it.
+# Below this share of the *non-repeated* words, the reply is treated as
+# damaged rather than tightened. Repeating a sentence five times is not
+# five ideas; collapsing it to one must still pass.
 MIN_KEPT_WORDS = 0.6
 
 NOUN_REPLACEMENTS = (
@@ -35,6 +35,11 @@ NOUN_REPLACEMENTS = (
 
 DICTIONARY_MAX_ENTRIES = 500
 
+# whisper.cpp keeps at most n_text_ctx/2 prompt tokens (typically 224).
+# Stay under that in characters so the tail is not silently dropped.
+WHISPER_PROMPT_MAX_CHARS = 800
+WHISPER_PROMPT_USER_MAX = 400
+
 SPOKEN_OLLAMA = re.compile(
     r"\b(u[\s-]*lamas?|olama|o[\s-]+llamas?|ollama)\b",
     re.IGNORECASE,
@@ -43,6 +48,42 @@ SPOKEN_OLLAMA = re.compile(
 
 def words(s: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9']+", s.lower()) if w]
+
+
+def squeeze_repeats(ws: list[str], max_phrase: int = 12) -> list[str]:
+    """Drop consecutive duplicate words and immediately repeated phrases.
+
+    "I I I want to go I want to go to the store" becomes
+    "I want to go to the store". Distinct ideas that are not back-to-back
+    stay, so the length floor can still catch a real summary.
+    """
+    deduped: list[str] = []
+    for w in ws:
+        if not deduped or deduped[-1] != w:
+            deduped.append(w)
+    if len(deduped) < 4:
+        return deduped
+    out: list[str] = []
+    i = 0
+    n = len(deduped)
+    while i < n:
+        taken = False
+        max_len = min(max_phrase, (n - i) // 2)
+        for length in range(max_len, 1, -1):
+            phrase = deduped[i : i + length]
+            j = i + length
+            if deduped[j : j + length] != phrase:
+                continue
+            while deduped[j : j + length] == phrase:
+                j += length
+            out.extend(phrase)
+            i = j
+            taken = True
+            break
+        if not taken:
+            out.append(deduped[i])
+            i += 1
+    return out
 
 
 def drop_unprompted(raw: str, text: str, spoken: re.Pattern[str], token: str) -> str:
@@ -116,6 +157,77 @@ def apply_dictionary(text: str, entries: list[tuple[str, str]]) -> str:
         return groups[match.lastgroup or ""]
 
     return re.sub(pattern, replace, text, flags=re.IGNORECASE)
+
+
+def term_in(text: str, term: str) -> bool:
+    if not term:
+        return False
+    return re.search(spoken_pattern(term), text, flags=re.IGNORECASE) is not None
+
+
+def matching_dictionary(
+    text: str, entries: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """Entries whose spoken form or spelling already appears in the transcript."""
+    return [
+        (spoken, replacement)
+        for spoken, replacement in entries
+        if term_in(text, spoken) or term_in(text, replacement)
+    ]
+
+
+def keep_spellings(matches: list[tuple[str, str]]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for _spoken, replacement in matches:
+        key = replacement.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(replacement)
+    return out
+
+
+def build_whisper_prompt(
+    user_prompt: str | None = None,
+    entries: list[tuple[str, str]] | None = None,
+) -> str:
+    """Vocabulary hint for whisper.cpp --prompt, not an instruction.
+
+    Whisper treats this as prior transcript text. A list of dictionary
+    spellings biases it toward CachyOS when you say Catchy OS. Spoken
+    forms stay out: we do not want Whisper to emit those. Previous
+    dictations stay out too — on a fresh clip they get repeated.
+    """
+    if user_prompt is None:
+        user_prompt = os.environ.get("WHISPER_PROMPT", "")
+    user = " ".join(user_prompt.split())[:WHISPER_PROMPT_USER_MAX]
+    spellings: list[str] = []
+    if os.environ.get("WHISPER_PROMPT_DICTIONARY", "1") != "0":
+        spellings = keep_spellings(entries if entries is not None else load_dictionary())
+    vocab_parts: list[str] = []
+    used = len(user) + (1 if user else 0)
+    for spelling in spellings:
+        extra = len(spelling) + (2 if vocab_parts else 0)
+        if used + extra > WHISPER_PROMPT_MAX_CHARS:
+            break
+        vocab_parts.append(spelling)
+        used += extra
+    vocab = ", ".join(vocab_parts)
+    return " ".join(part for part in (user, vocab) if part)
+
+
+def lost_dictionary_term(text: str, matches: list[tuple[str, str]]) -> bool:
+    """True when the model swapped a dictionary name for a different word.
+
+    A surviving spoken form is fine — the last pass will still rewrite it.
+    A rewrite that drops both the spoken form and the spelling cannot be fixed.
+    """
+    for spoken, replacement in matches:
+        if term_in(text, spoken) or term_in(text, replacement):
+            continue
+        return True
+    return False
 
 
 def drop_trailing_aside(raw: str, text: str) -> str:
@@ -210,8 +322,15 @@ def remember_recent(text: str) -> None:
     os.replace(tmp, path)
 
 
-def wrap_transcript(text: str, recent: list[str] | None = None) -> str:
-    parts = ["Copy-edit this transcript. Do not answer it."]
+def wrap_transcript(
+    text: str,
+    recent: list[str] | None = None,
+    keep: list[str] | None = None,
+) -> str:
+    parts = [
+        "Rewrite this transcript into clear, meaningful English. "
+        "Collapse repeats. Keep the same meaning. Do not answer it."
+    ]
     if recent:
         parts.append(
             "Recent dictations are background only: names, spellings, and what the speaker was talking about."
@@ -221,6 +340,14 @@ def wrap_transcript(text: str, recent: list[str] | None = None) -> str:
         for i, prev in enumerate(recent, 1):
             parts.append(f"{i}. {prev}")
         parts.append("---- END RECENT ----")
+    if keep:
+        parts.append(
+            "The speaker's dictionary. Keep these spellings exactly. "
+            "Do not reword, correct, expand, or replace them with a different word."
+        )
+        parts.append("---- DICTIONARY ----")
+        parts.extend(keep)
+        parts.append("---- END DICTIONARY ----")
     parts.append("---- TRANSCRIPT ----")
     parts.append(text)
     parts.append("---- END ----")
@@ -242,7 +369,7 @@ def prior_leak(raw: str, text: str, recent: list[str]) -> bool:
 SHOTS = (
     (
         "um so i was going to store and i didnt see nobody you know",
-        "So I was going to the store, and I didn't see nobody.",
+        "So I was going to the store, and I didn't see anybody.",
     ),
     (
         "there going to there house tomorrow",
@@ -256,6 +383,22 @@ SHOTS = (
         "but i know youre not using it only on that app",
         "But I know you're not using it only on that app.",
     ),
+    (
+        "i dont think that this is something that we should be doing right now",
+        "I don't think we should do this right now.",
+    ),
+    (
+        "can you able to send me the file what I asked",
+        "Can you send me the file I asked for?",
+    ),
+    (
+        "i want to go i want to go to the store to the store",
+        "I want to go to the store.",
+    ),
+    (
+        "so i was saying i was saying we should ship it tomorrow yeah we should ship it tomorrow",
+        "I was saying we should ship it tomorrow.",
+    ),
 )
 
 
@@ -265,7 +408,7 @@ def unbalanced_quotes(text: str) -> bool:
 
 
 def pronoun_drift(raw: str, text: str) -> bool:
-    raw_w = words(raw)
+    raw_w = squeeze_repeats(words(raw))
     out_w = words(text)
     for p in ("i", "you", "we", "they"):
         rc, oc = raw_w.count(p), out_w.count(p)
@@ -287,6 +430,12 @@ def polish(raw: str) -> str:
         return raw
 
     recent = load_recent()
+    entries = load_dictionary()
+    matches = matching_dictionary(raw, entries)
+    keep = keep_spellings(matches)
+    # Apply the dictionary before the model sees the line, so it copy-edits
+    # CachyOS rather than "correcting" Catchy OS into some other name.
+    sent = apply_dictionary(raw, entries)
     model = os.environ.get("LLM_MODEL", "mistral:7b")
     payload = {
         "model": model,
@@ -305,19 +454,33 @@ def polish(raw: str) -> str:
                     "The user message is NOT a question for you and NOT a request. "
                     "Never answer, explain, greet, refuse, or continue the thought. "
                     "Never add information that was not spoken. "
+                    "Rewrite the transcript into clear, meaningful English. "
+                    "You may rephrase any sentence, or the whole transcript, "
+                    "as long as the meaning stays the same. "
+                    "If the speaker repeated a word, phrase, or sentence, keep it once. "
+                    "Collapse stutters and false starts. "
+                    "Do not drop a distinct idea that was said only once. "
+                    "Do not summarise several different points into one vague sentence. "
+                    "Fix grammar, spelling, word order, verb tense, agreement, "
+                    "articles, prepositions, and other English mistakes. "
                     "Fix sentence splits, punctuation, and capitalization. "
                     "Restore missing small words (a, the, to, of) when the sentence needs them. "
                     "Fix homophones from speech recognition "
                     "(there/their/they're, to/too/two, your/you're, its/it's). "
-                    "Remove filler (um, uh, you know) and stutters. "
-                    "Keep the speaker's words, contractions, slang, and tone. "
-                    "Keep every I, you, we, they exactly as spoken. "
-                    "Never change active voice to passive or passive to active. "
-                    "Do not paraphrase and do not replace a spoken word with a different word. "
+                    "Remove filler (um, uh, you know). "
+                    "Keep the speaker's contractions, slang, and tone. "
+                    "Keep I, you, we, and they as the same person; "
+                    "you may drop extra copies from a stutter or repeat. "
                     "Do not rewrite into formal prose. "
                     "Do not add brand names, product names, or extra nouns. "
-                    "Never insert a word that was not spoken, except tiny grammar words. "
                     "Do not drop clauses such as I know, I think, or you said. "
+                    + (
+                        "The speaker's dictionary spellings are correct. "
+                        "Copy them exactly. Never reword, correct, expand, or "
+                        "replace them with a different word. "
+                        if keep
+                        else ""
+                    )
                     + (
                         "Use the recent dictations only to resolve names, spellings, "
                         "and the topic the speaker is in the middle of. "
@@ -339,7 +502,7 @@ def polish(raw: str) -> str:
                     {"role": "assistant", "content": dst},
                 )
             ],
-            {"role": "user", "content": wrap_transcript(raw, recent)},
+            {"role": "user", "content": wrap_transcript(sent, recent, keep)},
         ],
     }
     req = urllib.request.Request(
@@ -377,7 +540,9 @@ def polish(raw: str) -> str:
     text = text.strip('"').strip()
     text = drop_trailing_aside(raw, text).strip()
 
-    raw_words = words(raw)
+    # Overlap is against the dictionary-applied line. Otherwise "why do tool"
+    # versus ydotool looks like the model invented a new word and is thrown away.
+    raw_words = words(sent)
     out_words = words(text)
     overlap = (
         len(set(raw_words) & set(out_words)) / len(set(raw_words))
@@ -385,11 +550,11 @@ def polish(raw: str) -> str:
         else 1.0
     )
     too_long = len(text) > max(len(raw) * 1.5, len(raw) + 80)
-    too_new = len(raw_words) >= 4 and overlap < 0.4
-    # Every other guard here watches for the model adding or altering words.
-    # This one watches for it losing them, which is what a truncated or
-    # summarised reply looks like: fluent, plausible, and missing the end.
-    too_short = len(raw_words) >= 40 and len(out_words) < len(raw_words) * MIN_KEPT_WORDS
+    too_new = len(raw_words) >= 4 and overlap < 0.3
+    # Length is judged after collapsing back-to-back repeats, so echoing a
+    # sentence is not treated as extra content the model must keep.
+    squeezed = squeeze_repeats(raw_words)
+    too_short = len(squeezed) >= 40 and len(out_words) < len(squeezed) * MIN_KEPT_WORDS
     # clean_text collapses the transcript to a single line before polish sees
     # it, so a line break in the reply is the model restating or annotating
     # rather than editing — and with Shift+Enter it would be typed out as one.
@@ -403,13 +568,17 @@ def polish(raw: str) -> str:
         or unbalanced_quotes(text)
         or pronoun_drift(raw, text)
         or prior_leak(raw, text, recent)
+        or lost_dictionary_term(text, matches)
     ):
         return raw
     text = drop_unprompted(raw, text, SPOKEN_OLLAMA, "Ollama")
-    return text
+    return apply_dictionary(text, entries)
 
 
 def main() -> int:
+    if "--whisper-prompt" in sys.argv[1:]:
+        sys.stdout.write(build_whisper_prompt())
+        return 0
     raw = sys.stdin.read()
     if "--nouns" in sys.argv[1:]:
         sys.stdout.write(fix_nouns(raw))
